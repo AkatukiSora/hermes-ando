@@ -475,6 +475,25 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
             [("reply_to_message", "message-1"), ("reply_to_message", "message-2")],
         )
 
+    async def test_held_reply_posts_as_a_new_thread_message_when_configured(self):
+        self.hold_first_reply()
+        delivery = self.delivery()
+        delivery.held_reply = "post"
+        await delivery.handle(event(thread="root"))
+        self.assertTrue(self.state.completed("event-1"))
+        posts = [a for n, a in self.transport.calls if n == "send_message"]
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["markdown_content"], "Hello back")
+        self.assertEqual(posts[0]["thread_root_message_id"], "root")
+        self.assertIsNotNone(self.state.replies("event-1")[0][3])
+
+    async def test_held_reply_is_dropped_by_default(self):
+        self.hold_first_reply()
+        await self.delivery().handle(event(thread="root"))
+        self.assertEqual(
+            [n for n, _ in self.transport.calls if n == "send_message"], []
+        )
+
     async def test_a_refused_prepared_reply_is_retired_not_replayed_forever(self):
         # A reply Ando holds because the thread moved on is refused the same
         # way on every replay. Raising would stop the inbox at this item on
