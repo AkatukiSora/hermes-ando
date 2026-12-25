@@ -12,6 +12,7 @@ from plugin.delivery import MessageDelivery
 from plugin.files import AttachmentFailed
 from plugin.protocol import SetupRequired
 from plugin.state import DeliveryState
+from plugin.transport import ToolError
 from test_delivery import FakeTransport, event
 from test_files import PDF, PNG, FakeAndo, FakeHttp
 
@@ -95,6 +96,28 @@ class DeliveryFilesTests(unittest.IsolatedAsyncioTestCase):
         delivery = self.delivery(dispatch)
         await delivery.handle(event(thread="root"))
         self.assertEqual(self.replies()[0][1:3], ("reply_to_message", {"message_id": "message-1", "file_ids": ["file-1"]}))
+
+    async def test_a_held_attachment_reply_posts_its_files_and_caption(self):
+        original = self.transport.call
+
+        async def held(name, args):
+            if name == "reply_to_message":
+                self.transport.calls.append((name, dict(args)))
+                raise ToolError("Held", "conflict", "newer_thread_messages")
+            return await original(name, args)
+
+        self.transport.call = held
+
+        async def dispatch(ref, message, disabled):
+            await delivery.send_files(delivery.chat_id(ref), [(self.png, None)], "Chart")
+        delivery = self.delivery(dispatch)
+        delivery.held_reply = "post"
+        await delivery.handle(event(thread="root"))
+        post = [a for n, a in self.transport.calls if n == "send_message"][0]
+        self.assertEqual(post["file_ids"], ["file-1"])
+        self.assertEqual(post["markdown_content"], "Chart")
+        self.assertEqual(post["thread_root_message_id"], "root")
+        self.assertIsNotNone(self.state.replies("event-1")[0][3])
 
     async def test_failed_upload_lets_hermes_notice_take_the_slot(self):
         async def dispatch(ref, message, disabled):

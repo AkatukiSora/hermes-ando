@@ -101,6 +101,12 @@ class AndoAdapter(BasePlatformAdapter):
         # subagents) are about this gateway, not the Ando conversation; see
         # send_private_notice. An operator can still set notice_delivery: public.
         config.extra.setdefault("notice_delivery", "private")
+        # What to do with a reply Ando holds because the thread moved on:
+        # "drop" discards it (default); "post" sends the same text as a new
+        # message in the thread.
+        config.extra.setdefault("held_reply", "drop")
+        if config.extra["held_reply"] not in ("drop", "post"):
+            raise ValueError("held_reply must be 'drop' or 'post'")
         self.extra = config.extra
         self._receiver = None
         self._completion = None
@@ -228,6 +234,7 @@ class AndoAdapter(BasePlatformAdapter):
                         self._dispatch,
                         self.extra.get("allowed_conversations"),
                         credential_mode=self.extra.get("credential_mode"),
+                        held_reply=self.extra["held_reply"],
                     )
                     from .inbox import InboxRecovery
 

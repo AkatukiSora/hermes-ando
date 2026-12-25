@@ -153,8 +153,8 @@ check and the write.
 Message IDs deduplicate live/recovery overlap. For an incoming turn, the plugin
 freezes the reply in SQLite before sending. Only the plugin retries it, with
 the same reply target, idempotency key and content. If Ando holds a reply
-because the thread moved on, the plugin retires that reply and any remaining
-parts. New inbox items can then proceed. When the agent chooses to say nothing,
+because the thread moved on, the plugin by default (`held_reply: drop`) retires
+that reply and any remaining parts. New inbox items can then proceed. When the agent chooses to say nothing,
 Hermes suppresses `NO_REPLY` before delivery. The plugin checks that the saved
 answer belongs to this message before marking the turn complete.
 
@@ -188,6 +188,17 @@ reply. Keep `tool_progress` off: Hermes sends tool progress unmarked, so this
 plugin would treat it as the reply. Hermes's gateway notices (no home channel,
 credits, failed subagents) stay in the gateway log rather than Ando: the plugin
 defaults `notice_delivery` to `private`, and Ando has no member-only notice.
+
+When a thread moves on while a turn runs, Ando refuses the reply to the older
+message (`newer_thread_messages`). By default the plugin drops that reply. Set
+`held_reply: post` under the platform's `extra` to post the same text and
+attachments as a new message in the message's thread instead, so the answer is
+not lost. If Ando refuses that post for good, the reply is dropped as it is by
+default; a temporary failure is retried. The post uses its own idempotency key,
+so a retry after a lost answer is deduplicated by Ando. This is best-effort
+delivery, not an exactly-once guarantee: the switch is not saved in the outbox,
+so a retry repeats the same decision, which can differ if the thread changed
+(for example a deleted message) or the setting changed in between.
 
 Credentials live in the profile's `ando/connection.json`, written atomically with
 mode 600. On Windows, where file modes do not apply, keep the Hermes profile in
