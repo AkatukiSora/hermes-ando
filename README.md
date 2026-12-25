@@ -191,8 +191,10 @@ defaults `notice_delivery` to `private`, and Ando has no member-only notice.
 
 When a thread moves on while a turn runs, Ando refuses the reply to the older
 message (`newer_thread_messages`). By default the plugin drops that reply. Set
-`held_reply: post` under the platform's `extra` to post the same text as a new
-message in the message's thread instead, so the answer is not lost.
+`held_reply: post` under the platform's `extra` to post the same text and
+attachments as a new message in the message's thread instead, so the answer is
+not lost. If Ando refuses that post for good, the reply is dropped as it is by
+default; a temporary failure is retried.
 
 Credentials live in the profile's `ando/connection.json`, written atomically with
 mode 600. On Windows, where file modes do not apply, keep the Hermes profile in

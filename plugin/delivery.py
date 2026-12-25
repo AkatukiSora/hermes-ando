@@ -349,32 +349,25 @@ class MessageDelivery:
                     )
                 if message_id is None:
                     try:
-                        result = await self.transport.call(
-                            tool, self._past_own_posts(tool, arguments)
-                        )
-                        message_id = self._message_id(result)
+                        message_id = await self._deliver(ref, tool, arguments)
                     except ToolError as exc:
                         if not _never_posts_unchanged(exc):
                             raise
-                        message_id = (
-                            await self._post_held(ref, arguments)
-                            if exc.reason == _THREAD_MOVED_ON
-                            else None
+                        logger.warning(
+                            "Ando refused the prepared reply for message %s (%s)",
+                            ref["message_id"],
+                            exc.reason or exc.code,
                         )
-                        if message_id is not None:
-                            self.state.sent(ref["event_id"], ordinal, message_id)
-                            self._save_seen_through(ref, message_id)
-                            preserve_saved = False
-                            continue
+                        message_id = None
+                    if message_id is None:
                         # The frozen reply can never post unchanged, and raising
                         # would replay it on every reconnect with the whole
                         # inbox stuck behind it. Retire it and the parts after
                         # it; when the thread moved on, the newer messages come
                         # back as their own work.
                         logger.warning(
-                            "Ando refused the prepared reply for message %s (%s); retiring it so the inbox can move on",
+                            "Retiring the prepared reply for message %s so the inbox can move on",
                             ref["message_id"],
-                            exc.reason or exc.code,
                         )
                         break
                     self.state.sent(ref["event_id"], ordinal, message_id)
@@ -517,26 +510,59 @@ class MessageDelivery:
         """Post a held text reply as a new thread message when held_reply is "post".
 
         Ando refuses a reply to a message the thread has moved past. A new
-        message is not an answer to an older one, so the same text lands
-        in the message's thread. Returns the new message ID, or None to drop.
+        message is not an answer to an older one, so the same text and files
+        land in the message's thread. Returns the new message ID, or None to
+        drop: held_reply is "drop", there is nothing to post, or Ando refuses
+        the post for good. A temporary failure raises, so the reply is retried.
+
+        The post is a different write from the reply, so its idempotency key
+        is the reply's key plus ":held". Replay finds the reply held again
+        (a thread only grows) and repeats this exact post, which Ando
+        deduplicates if the first answer was lost.
         """
+        content = {k: args[k] for k in ("markdown_content", "file_ids") if k in args}
         if (
             self.held_reply != "post"
-            or "markdown_content" not in args
+            or not content
             or "send_message" in self.disabled_names
         ):
             return None
-        result = await self.transport.call(
-            "send_message",
-            {
-                "conversation_id": ref["conversation_id"],
-                "thread_root_message_id": ref["thread_id"] or ref["message_id"],
-                "markdown_content": args["markdown_content"],
-                "idempotency_key": args["idempotency_key"],
-            },
-        )
+        try:
+            result = await self.transport.call(
+                "send_message",
+                {
+                    "conversation_id": ref["conversation_id"],
+                    "thread_root_message_id": ref["thread_id"] or ref["message_id"],
+                    **content,
+                    "idempotency_key": f"{args['idempotency_key']}:held",
+                },
+            )
+        except ToolError as exc:
+            if not _never_posts_unchanged(exc):
+                raise
+            logger.warning(
+                "Ando refused the held reply to message %s as a new message (%s)",
+                ref["message_id"],
+                exc.reason or exc.code,
+            )
+            return None
         logger.info("Ando posted the held reply to message %s as a new message", ref["message_id"])
         return self._message_id(result)
+
+    async def _deliver(self, ref, tool, args):
+        """Post one frozen reply; a reply held for a moved-on thread goes to _post_held.
+
+        Returns the message ID, or None when the reply is held and not posted.
+        Any other refusal or failure is raised for the caller to classify.
+        """
+        try:
+            return self._message_id(
+                await self.transport.call(tool, self._past_own_posts(tool, args))
+            )
+        except ToolError as exc:
+            if exc.reason != _THREAD_MOVED_ON:
+                raise
+            return await self._post_held(ref, args)
 
     def _past_own_posts(self, tool, args):
         # Ando holds a thread reply when anything was posted after the message
@@ -671,18 +697,12 @@ class MessageDelivery:
             ref["event_id"], self.ordinal, tool, args
         )
         if message_id is None:
-            try:
-                result = await self.transport.call(tool, self._past_own_posts(tool, args))
-                message_id = self._message_id(result)
-            except ToolError as exc:
-                if exc.reason != _THREAD_MOVED_ON:
-                    raise
-                message_id = await self._post_held(ref, args)
-                if message_id is None:
-                    # Retire this and any later parts just as on replay. Never
-                    # confirm unseen messages or invent a sent message ID.
-                    self.reply_held = True
-                    return None
+            message_id = await self._deliver(ref, tool, args)
+            if message_id is None:
+                # Retire this and any later parts just as on replay. Never
+                # confirm unseen messages or invent a sent message ID.
+                self.reply_held = True
+                return None
             self.state.sent(ref["event_id"], self.ordinal, message_id)
         self.ordinal += 1
         self._save_seen_through(ref, message_id)

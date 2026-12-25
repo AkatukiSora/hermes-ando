@@ -487,6 +487,70 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(posts[0]["thread_root_message_id"], "root")
         self.assertIsNotNone(self.state.replies("event-1")[0][3])
 
+    def refuse_post(self, *errors):
+        """send_message raises each error in turn, then succeeds."""
+        pending = list(errors)
+        original = self.transport.call
+
+        async def call(name, args):
+            if name == "send_message" and pending:
+                self.transport.calls.append((name, copy.deepcopy(args)))
+                raise pending.pop(0)
+            return await original(name, args)
+
+        self.transport.call = call
+
+    async def test_a_permanently_refused_held_post_is_retired_not_replayed(self):
+        self.hold_first_reply()
+        self.refuse_post(ToolError("Invalid", "validation_error", None))
+        delivery = self.delivery()
+        delivery.held_reply = "post"
+        await delivery.handle(event(thread="root"))
+        self.assertTrue(self.state.completed("event-1"))
+        self.assertIsNone(self.state.replies("event-1")[0][3])
+
+    async def test_a_permanently_refused_held_post_does_not_block_replay(self):
+        self.transport.fail_send = True
+        with self.assertRaises(OSError):
+            await self.delivery().handle(event(thread="root"))
+        self.transport.fail_send = False
+        self.hold_first_reply()
+        self.refuse_post(ToolError("Missing", "not_found", None))
+        self.state.close()
+        self.state = DeliveryState(self.path, "workspace", "agent")
+        delivery = self.delivery()
+        delivery.held_reply = "post"
+        await delivery.handle(event(thread="root"))
+        self.assertTrue(self.state.completed("event-1"))
+
+    async def test_a_temporary_held_post_failure_is_retried_on_replay(self):
+        self.hold_first_reply()
+        self.refuse_post(ToolError("Down", "internal_error", None))
+        delivery = self.delivery()
+        delivery.held_reply = "post"
+        with self.assertRaises(ToolError):
+            await delivery.handle(event(thread="root"))
+        self.assertFalse(self.state.completed("event-1"))
+        await delivery.handle(event(thread="root"))
+        self.assertTrue(self.state.completed("event-1"))
+        self.assertIsNotNone(self.state.replies("event-1")[0][3])
+
+    async def test_a_lost_held_post_answer_replays_with_the_same_key(self):
+        self.hold_first_reply()
+        self.refuse_post(OSError("uncertain network result"))
+        delivery = self.delivery()
+        delivery.held_reply = "post"
+        with self.assertRaises(OSError):
+            await delivery.handle(event(thread="root"))
+        await delivery.handle(event(thread="root"))
+        posts = [a for n, a in self.transport.calls if n == "send_message"]
+        self.assertEqual(len(posts), 2)
+        self.assertEqual(posts[0], posts[1])
+        self.assertTrue(posts[0]["idempotency_key"].endswith(":held"))
+        reply_key = self.state.replies("event-1")[0][2]["idempotency_key"]
+        self.assertNotEqual(posts[0]["idempotency_key"], reply_key)
+        self.assertTrue(self.state.completed("event-1"))
+
     async def test_held_reply_is_dropped_by_default(self):
         self.hold_first_reply()
         await self.delivery().handle(event(thread="root"))
